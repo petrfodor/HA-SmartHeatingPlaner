@@ -27,7 +27,7 @@
  *    "entity" in dieser Karte an, löst die Karte die Mitglieder automatisch auf.
  */
 
-const VERSION = "1.4.0";
+const VERSION = "1.4.3";
 
 const DAYS = [
   { key: "monday", short: "Mo", long: "Montag" },
