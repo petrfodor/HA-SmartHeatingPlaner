@@ -166,6 +166,8 @@ class SmartHeatingPlanerCard extends HTMLElement {
     this._ruleDraft = null;
     this._condMessage = null;
     this._condBusy = false;
+    this._overrideActive = false;
+    this._overrideBusy = false;
     this._couplings = null; // null = Integration liefert (noch) keine Gruppen
     this._couplingDraft = null;
     this._couplingMessage = null;
@@ -549,6 +551,7 @@ class SmartHeatingPlanerCard extends HTMLElement {
       .subscribeMessage(
         (msg) => {
           this._rules = msg.rules || [];
+          this._overrideActive = !!msg.override_active;
           this._render();
         },
         { type: "smart_heating_planer/conditions/subscribe" },
@@ -766,6 +769,19 @@ class SmartHeatingPlanerCard extends HTMLElement {
     this._render();
   }
 
+  async _setOverride(value) {
+    this._overrideBusy = true;
+    this._condMessage = null;
+    this._render();
+    try {
+      await this._hass.callWS({ type: "smart_heating_planer/conditions/set_override", override: value });
+    } catch (err) {
+      this._condMessage = { text: `Fehler: ${err?.message || err}`, error: true };
+    }
+    this._overrideBusy = false;
+    this._render();
+  }
+
   async _deleteRule(id) {
     if (!confirm("Diese Bedingung löschen?")) return;
     this._condBusy = true;
@@ -802,6 +818,8 @@ class SmartHeatingPlanerCard extends HTMLElement {
         this._ruleDraft = null;
         this._condMessage = null;
         break;
+      case "c-override":
+        return this._setOverride(!this._overrideActive);
       case "c-delete":
         return d?.id && this._deleteRule(d.id);
       case "c-save":
@@ -1191,8 +1209,10 @@ class SmartHeatingPlanerCard extends HTMLElement {
     const msg = this._condMessage
       ? `<div class="msg ${this._condMessage.error ? "error" : ""}">${esc(this._condMessage.text)}</div>`
       : "";
+    const hasOffRules = (this._rules || []).some((r) => r.mode === "off");
     return `
       <div class="section-title">Bedingungen</div>
+      ${hasOffRules ? this._renderOverride() : ""}
       ${
         rules.length
           ? `<div class="rules">${rules.map((r) => this._renderRule(r)).join("")}</div>`
@@ -1202,6 +1222,18 @@ class SmartHeatingPlanerCard extends HTMLElement {
       }
       ${d ? this._renderRuleEditor(d) : `<button class="ghost" data-action="c-add"><ha-icon icon="mdi:plus-circle-outline"></ha-icon>Bedingung</button>`}
       ${msg}
+    `;
+  }
+
+  // Globaler Not-Aus für alle Bedingungen, die die Heizung ausschalten (mode="off",
+  // z. B. "niemand zuhause → Aus") – betrifft alle Thermostate, nicht nur dieses.
+  _renderOverride() {
+    const on = this._overrideActive;
+    return `
+      <button class="override ${on ? "on" : ""}" data-action="c-override" ${this._overrideBusy ? "disabled" : ""}>
+        <ha-icon icon="${on ? "mdi:shield-off-outline" : "mdi:shield-check-outline"}"></ha-icon>
+        <span>${on ? "Einschalt-Sperren pausiert – zum Fortsetzen tippen" : "Einschalt-Sperren (z. B. Abwesenheit) vorübergehend aufheben"}</span>
+      </button>
     `;
   }
 
@@ -1550,6 +1582,8 @@ const STYLE = `<style>
   .msg.error { background: rgba(219,68,55,.15); color: var(--error-color, #db4437); }
   .link { text-decoration: underline; color: inherit; padding: 0 0 0 4px; }
   .warn { color: var(--secondary-text-color); font-size: .9rem; }
+  .override { width: 100%; min-height: var(--shp-touch); border-radius: var(--shp-radius); border: 1px solid var(--divider-color); display: flex; align-items: center; justify-content: flex-start; gap: 8px; padding: 0 12px; text-align: left; font-size: .88rem; color: var(--secondary-text-color); }
+  .override.on { border-color: var(--warning-color, #ffa600); color: var(--warning-color, #ffa600); background: rgba(255,166,0,.1); }
   .cond-active { justify-self: start; width: 48px; height: 48px; display: grid; place-items: center; color: var(--primary-color); }
   .rules { display: flex; flex-direction: column; gap: 8px; }
   .rule { display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 4px; border-radius: var(--shp-radius); background: var(--secondary-background-color); }

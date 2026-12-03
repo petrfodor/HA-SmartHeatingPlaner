@@ -20,6 +20,7 @@ def async_register(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_subscribe)
     websocket_api.async_register_command(hass, ws_save)
     websocket_api.async_register_command(hass, ws_delete)
+    websocket_api.async_register_command(hass, ws_set_override)
     websocket_api.async_register_command(hass, ws_couplings_subscribe)
     websocket_api.async_register_command(hass, ws_couplings_save)
     websocket_api.async_register_command(hass, ws_couplings_delete)
@@ -75,6 +76,19 @@ async def ws_delete(hass: HomeAssistant, connection: websocket_api.ActiveConnect
     if manager is None:
         return
     await manager.async_delete_rule(msg["rule_id"])
+    connection.send_result(msg["id"])
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): f"{DOMAIN}/conditions/set_override", vol.Required("override"): bool}
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_set_override(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    manager = _manager(hass, connection, msg["id"])
+    if manager is None:
+        return
+    await manager.async_set_override(msg["override"])
     connection.send_result(msg["id"])
 
 

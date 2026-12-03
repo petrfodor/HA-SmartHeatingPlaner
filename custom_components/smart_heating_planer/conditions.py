@@ -26,7 +26,7 @@ from homeassistant.const import (
 from homeassistant.core import CALLBACK_TYPE, CoreState, Event, HomeAssistant, State, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
-from homeassistant.helpers.event import async_track_state_change_event
+from homeassistant.helpers.event import async_call_later, async_track_state_change_event
 from homeassistant.helpers.storage import Store
 
 from .const import DOMAIN
@@ -35,6 +35,15 @@ _LOGGER = logging.getLogger(__name__)
 
 STORAGE_VERSION = 1
 STORAGE_KEY = f"{DOMAIN}.conditions"
+
+# Manche Sensoren (z. B. ein Kontaktsensor nach Batteriewechsel, oder GPS-Tracker
+# beim Routenwechsel) wechseln für ein paar Sekunden hin und her ("Flattern"), bevor
+# sie sich auf einen Wert einpendeln. Ohne Verzögerung schaltet jeder einzelne
+# Wechsel sofort das Thermostat um – reagiert der Zigbee-/Cloud-Umweg darauf langsamer
+# als das Flattern selbst, kommt die verzögerte Bestätigung an, wenn die Bedingung
+# längst wieder anders aussieht, und das Thermostat bleibt in einem falschen Zustand
+# hängen. Deshalb wird erst reagiert, wenn ein Wert diese Zeit lang stabil geblieben ist.
+DEBOUNCE_SECONDS = 10
 
 OPERATORS = ("eq", "ne", "gt", "lt")
 MODES = ("manual", "off")
@@ -115,6 +124,10 @@ class ConditionManager:
         self._unsub_track: CALLBACK_TYPE | None = None
         self._unsub_start: CALLBACK_TYPE | None = None
         self._listeners: set[Callable[[], None]] = set()
+        self._debounce: dict[str, CALLBACK_TYPE] = {}
+        # Globale Pause für Bedingungen, die das Einschalten der Heizung verhindern
+        # (mode="off", z. B. "niemand zuhause → Aus") – betrifft alle Thermostate.
+        self._override = False
 
     # ---------- Lebenszyklus ----------
 
@@ -123,6 +136,7 @@ class ConditionManager:
         self.rules = data.get("rules", [])
         self._active = data.get("active", {})
         self._snapshots = data.get("snapshots", {})
+        self._override = data.get("override", False)
         self._track()
         if self.hass.state is CoreState.running:
             await self._evaluate_all()
@@ -140,11 +154,20 @@ class ConditionManager:
         if self._unsub_start:
             self._unsub_start()
             self._unsub_start = None
+        for cancel in self._debounce.values():
+            cancel()
+        self._debounce.clear()
 
     @callback
     def _save(self) -> None:
         self._store.async_delay_save(
-            lambda: {"rules": self.rules, "active": self._active, "snapshots": self._snapshots}, 1
+            lambda: {
+                "rules": self.rules,
+                "active": self._active,
+                "snapshots": self._snapshots,
+                "override": self._override,
+            },
+            1,
         )
         for listener in list(self._listeners):
             listener()
@@ -156,7 +179,63 @@ class ConditionManager:
 
     def as_dict(self) -> dict[str, Any]:
         active = {rid for ids in self._active.values() for rid in ids}
-        return {"rules": [{**r, "active": r["id"] in active} for r in self.rules]}
+        return {
+            "rules": [{**r, "active": r["id"] in active} for r in self.rules],
+            "override_active": self._override,
+        }
+
+    def _enabled(self, rule: dict[str, Any]) -> bool:
+        """Ob eine Regel aktuell wirken darf – berücksichtigt den globalen Override."""
+        if not rule.get("enabled", True):
+            return False
+        if self._override and rule["mode"] == "off":
+            return False
+        return True
+
+    async def async_set_override(self, value: bool) -> None:
+        """Pausiert (bzw. reaktiviert) alle Bedingungen, die die Heizung ausschalten (mode='off').
+
+        Beim Pausieren wird nicht einfach der Zustand von vor der Bedingung wiederhergestellt
+        (der könnte selbst schon "aus" gewesen sein, z. B. nach einem Neustart) – stattdessen
+        geht das Thermostat gezielt auf Plan, damit die Heizung wirklich wieder anspringt.
+        """
+        if value == self._override:
+            return
+        self._override = value
+        if value:
+            for climate, ids in list(self._active.items()):
+                off_ids = [
+                    rid for rid in ids
+                    if next((rule["mode"] for rule in self.rules if rule["id"] == rid), None) == "off"
+                ]
+                if not off_ids:
+                    continue
+                remaining_ids = [rid for rid in ids if rid not in off_ids]
+                if remaining_ids:
+                    self._active[climate] = remaining_ids
+                    remaining_rule = next(r for r in self.rules if r["id"] == remaining_ids[-1])
+                    await self._apply(remaining_rule)
+                else:
+                    self._active.pop(climate, None)
+                    self._snapshots.pop(climate, None)
+                    await self._set_plan(climate)
+            self._track()
+        self._save()
+        await self._evaluate_all()
+
+    async def _set_plan(self, climate: str) -> None:
+        """Stellt ein Thermostat auf Plan/Auto – unabhängig davon, ob es Presets oder hvac_mode nutzt."""
+        st = self.hass.states.get(climate)
+        if st is None:
+            return
+        presets = st.attributes.get("preset_modes") or []
+        hvac_modes = st.attributes.get("hvac_modes") or []
+        preset = next((p for p in _PLAN_PRESETS if p in presets), None)
+        if preset:
+            if st.attributes.get("preset_mode") != preset:
+                await self._call("climate", "set_preset_mode", {"entity_id": climate, "preset_mode": preset})
+        elif "auto" in hvac_modes and st.state != "auto":
+            await self._call("climate", "set_hvac_mode", {"entity_id": climate, "hvac_mode": "auto"})
 
     def _track(self) -> None:
         if self._unsub_track:
@@ -166,7 +245,7 @@ class ConditionManager:
         # damit ein manuelles Übersteuern während einer aktiven Bedingung sofort erkannt
         # und zurückgeschaltet wird, statt bis zum nächsten Auslöser-Wechsel zu warten.
         entities = sorted(
-            {r["entity"] for r in self.rules if r.get("enabled", True)} | set(self._active.keys())
+            {r["entity"] for r in self.rules if self._enabled(r)} | set(self._active.keys())
         )
         if entities:
             self._unsub_track = async_track_state_change_event(self.hass, entities, self._on_state)
@@ -175,6 +254,8 @@ class ConditionManager:
 
     async def async_save_rule(self, data: dict[str, Any]) -> dict[str, Any]:
         rule = validate_rule(data)
+        if cancel := self._debounce.pop(rule["id"], None):
+            cancel()
         old = next((r for r in self.rules if r["id"] == rule["id"]), None)
         if old:
             self.rules[self.rules.index(old)] = rule
@@ -189,6 +270,8 @@ class ConditionManager:
         return rule
 
     async def async_delete_rule(self, rule_id: str) -> None:
+        if cancel := self._debounce.pop(rule_id, None):
+            cancel()
         rule = next((r for r in self.rules if r["id"] == rule_id), None)
         if not rule:
             return
@@ -220,9 +303,26 @@ class ConditionManager:
         entity_id = event.data["entity_id"]
         for rule in self.rules:
             if rule["entity"] == entity_id:
-                self.hass.async_create_task(self._evaluate(rule))
+                self._debounced_evaluate(rule)
         if entity_id in self._active:
             self.hass.async_create_task(self._enforce(entity_id))
+
+    @callback
+    def _debounced_evaluate(self, rule: dict[str, Any]) -> None:
+        """Wertet eine Regel erst aus, wenn ihr Auslöser diese Zeit lang stabil blieb.
+
+        Verhindert, dass kurzes Flattern (Wackelkontakt, GPS-Sprung) das Thermostat
+        mitten in einem noch nicht bestätigten Befehl umschaltet – siehe DEBOUNCE_SECONDS.
+        """
+        if cancel := self._debounce.pop(rule["id"], None):
+            cancel()
+
+        @callback
+        def _fire(_now: Any) -> None:
+            self._debounce.pop(rule["id"], None)
+            self.hass.async_create_task(self._evaluate(rule))
+
+        self._debounce[rule["id"]] = async_call_later(self.hass, DEBOUNCE_SECONDS, _fire)
 
     async def _enforce(self, climate: str) -> None:
         """Erzwingt die zuletzt aktivierte Bedingung erneut, falls sie manuell übersteuert wurde.
@@ -240,7 +340,7 @@ class ConditionManager:
 
     async def _evaluate(self, rule: dict[str, Any], reapply: bool = False) -> None:
         active = self._is_active(rule)
-        if not rule.get("enabled", True):
+        if not self._enabled(rule):
             if active:
                 await self._deactivate(rule)
             return
