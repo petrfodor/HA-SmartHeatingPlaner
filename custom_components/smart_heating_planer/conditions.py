@@ -224,18 +224,28 @@ class ConditionManager:
         await self._evaluate_all()
 
     async def _set_plan(self, climate: str) -> None:
-        """Sets a thermostat to schedule/auto – regardless of whether it uses presets or hvac_mode."""
+        """Sets a thermostat to schedule/auto – regardless of whether it uses presets or hvac_mode.
+
+        A thermostat that an "off" condition switched off can still report its schedule
+        preset, so the preset alone would leave it off – it has to be turned on as well.
+        """
         st = self.hass.states.get(climate)
         if st is None:
             return
         presets = st.attributes.get("preset_modes") or []
         hvac_modes = st.attributes.get("hvac_modes") or []
         preset = next((p for p in _PLAN_PRESETS if p in presets), None)
-        if preset:
-            if st.attributes.get("preset_mode") != preset:
-                await self._call("climate", "set_preset_mode", {"entity_id": climate, "preset_mode": preset})
-        elif "auto" in hvac_modes and st.state != "auto":
-            await self._call("climate", "set_hvac_mode", {"entity_id": climate, "hvac_mode": "auto"})
+        hvac_mode = None
+        if st.state == "off":
+            hvac_mode = next((m for m in ("auto", "heat") if m in hvac_modes), None)
+        elif not preset and "auto" in hvac_modes and st.state != "auto":
+            hvac_mode = "auto"
+        if hvac_mode:
+            await self._call("climate", "set_hvac_mode", {"entity_id": climate, "hvac_mode": hvac_mode})
+        # Turning the thermostat on can make the device fall back to another preset (and its
+        # state updates asynchronously), so after that the schedule preset is always re-sent.
+        if preset and (hvac_mode or st.attributes.get("preset_mode") != preset):
+            await self._call("climate", "set_preset_mode", {"entity_id": climate, "preset_mode": preset})
 
     def _track(self) -> None:
         if self._unsub_track:
