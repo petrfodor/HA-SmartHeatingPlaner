@@ -1,6 +1,6 @@
 # Smart Heating Planer
 
-🇬🇧 English · [🇩🇪 Deutsch](README.de.md) · [🇨🇿 Čeština](README.cs.md) · [🇸🇰 Slovenčina](README.sk.md) · [🇵🇱 Polski](README.pl.md) · [🇫🇷 Français](README.fr.md)
+🇬🇧 English · [🇩🇪 Deutsch](README.de.md) · [🇨🇿 Čeština](README.cs.md) · [🇸🇰 Slovenčina](README.sk.md) · [🇵🇱 Polski](README.pl.md) · [🇫🇷 Français](README.fr.md) · [🇮🇹 Italiano](README.it.md)
 
 A Home Assistant integration with a thermostat card that lets you tap and edit the weekly schedule of your radiator thermostat directly. No scheduler or automations are needed for the schedule: it is stored in the thermostat itself and keeps running even when Home Assistant is unreachable.
 
@@ -20,6 +20,7 @@ The card follows the language set in your Home Assistant profile (`hass.language
 | Slovenčina | `translations/card/sk.json` |
 | Polski | `translations/card/pl.json` |
 | Français | `translations/card/fr.json` |
+| Italiano | `translations/card/it.json` |
 
 The config-flow texts live in `translations/<language>.json`, the card texts in `translations/card/<language>.json` (loaded by the browser at runtime).
 

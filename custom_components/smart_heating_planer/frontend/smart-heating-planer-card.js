@@ -34,7 +34,7 @@ const VERSION = "1.4.4";
 // (kept out of translations/<language>.json, which is reserved for the HA config flow).
 // The language follows hass.language; English is used when no matching file exists.
 const I18N_BASE = "/smart_heating_planer_translations/card";
-const SUPPORTED_LANGS = ["en", "de", "cs", "sk", "pl", "fr"];
+const SUPPORTED_LANGS = ["en", "de", "cs", "sk", "pl", "fr", "it"];
 const DICTS = {}; // language → {key: text}; null = loading failed
 const LOADING = {};
 let LANG = "en";

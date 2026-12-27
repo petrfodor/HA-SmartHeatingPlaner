@@ -1,0 +1,6 @@
+{
+  "config": {
+    "step": { "user": { "title": "Smart Heating Planer", "description": "Installa la card Smart Heating Planer. Poi aggiungila a una dashboard da Modifica → Aggiungi card, cercando Smart Heating Planer." } },
+    "abort": { "single_instance_allowed": "Smart Heating Planer è già configurato." }
+  }
+}
